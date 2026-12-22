@@ -208,3 +208,30 @@ test("an empty value or a broken fixture never turns into a paid request", async
   ]) assert.notEqual(r.code, 0);
   assert.deepEqual(s.paid, []);
 });
+
+test("a folder that cannot be used stops the run before any request", async (t) => {
+  const s = await withServer(t);
+  fs.writeFileSync(path.join(s.dir, "file"), "");
+  const bad = path.join(s.dir, "file", "out"); // a folder inside a file cannot be made on any system
+  for (const command of [s.speak, s.say, s.design]) {
+    const r = await command("--yes", "--out", bad);
+    assert.notEqual(r.code, 0);
+    assert.match(r.text, /nothing was sent/);
+  }
+  assert.deepEqual(s.paid, []);
+});
+
+test("paid audio is kept elsewhere if its folder disappears during the request", async (t) => {
+  for (const command of ["speak", "say", "design"]) {
+    const s = await withServer(t, { answer: () => { fs.rmSync(s.out, { recursive: true, force: true }); return false; } });
+    const r = await s[command]("--yes");
+    assert.notEqual(r.code, 0);
+    const kept = [...r.text.matchAll(/[^\s,:]*(?::[^\s,]*)?\.recovered-[\w-]+\.mp3/g)].map((m) => m[0]);
+    assert.ok(kept.length >= 1, `${command} names the file: ${r.text}`);
+    for (const file of kept) {
+      assert.match(fs.readFileSync(file, "utf8"), /^paid audio/);
+      fs.rmSync(file);
+    }
+    for (const m of r.text.matchAll(/[^\s,:]*(?::[^\s,]*)?\.recovered-[\w-]+\.json/g)) fs.rmSync(m[0], { force: true });
+  }
+});

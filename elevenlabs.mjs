@@ -54,6 +54,7 @@
 // api.elevenlabs.io or this machine.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { episodeScenes, mergeAlignment, SPOKEN_TABLE, spokenScene } from "./script-text.mjs";
@@ -101,8 +102,9 @@ const toBuf = (data) => (typeof data === "string" ? Buffer.from(data, "utf8") : 
  * Every file this tool writes goes through here. A SET of files is written all-or-nothing as far as the file system
  * allows: each goes to <name>.tmp, and only when all are written are they renamed into place. Content containing a
  * loaded secret is refused before anything is written. On failure the error lists exactly which final files exist.
- * With { paid: true } a file that was written but could not take its name (the old one is open in a player, say) is
- * kept as <name>.recovered-<time>.<ext>, and the error names it: paid audio is never deleted.
+ * With { paid: true } a file that could not take its name (the old one is open in a player, say) is kept as
+ * <name>.recovered-<time>.<ext>, and one that could not be written at all (the folder is gone, the disk is full) goes to
+ * the system's temporary folder. The error names every file kept: paid audio is never deleted.
  */
 const recoveredName = (file) => {
   const { dir, name, ext } = path.parse(file);
@@ -137,9 +139,32 @@ const writeSet = (entries, { paid = false } = {}) => {
         if (paid) kept.push(tmp); // still there under its temporary name
       }
     }
+    if (paid) {
+      for (const [file, buf] of bufs.filter(([f]) => !tmps.includes(f))) {
+        const safe = path.join(os.tmpdir(), path.basename(recoveredName(file)));
+        try {
+          fs.writeFileSync(safe, buf);
+          kept.push(safe);
+        } catch {
+          kept.push(`NOTHING for ${path.basename(file)} (${safe} could not be written either)`);
+        }
+      }
+    }
     const names = entries.map(([f]) => path.basename(f));
     const onDisk = entries.map(([f]) => f).filter((f) => fs.existsSync(f)).map((f) => path.basename(f));
     throw new ToolError(`could not write ${names.join(" + ")} (${e?.code ?? e?.message ?? e}); on disk now: ${onDisk.length ? onDisk.join(", ") : "none of them"}${kept.length ? `. NEW files kept as: ${kept.join(", ")}` : ""}`);
+  }
+};
+
+/** Makes the output folder and writes a test file in it, BEFORE anything is paid for. */
+const prepareOut = (dir) => {
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const probe = path.join(dir, `.write-test-${process.pid}`);
+    fs.writeFileSync(probe, "");
+    fs.rmSync(probe);
+  } catch (e) {
+    throw new ToolError(`cannot write to ${dir} (${e?.code ?? e}): nothing was sent. Choose another --out.`);
   }
 };
 
@@ -544,7 +569,7 @@ const cmdSpeak = async (a) => {
   if (!a.yes) throw new ToolError("refusing to spend without --yes (nothing was sent). Re-run the same command with --yes.", 2);
 
   // 2 · never overwrite audio that was paid for
-  fs.mkdirSync(out, { recursive: true });
+  prepareOut(out);
   const exists = picked.flatMap((s) => Object.values(sceneFiles(out, s.id))).filter((f) => fs.existsSync(f));
   if (exists.length && !a.overwrite) {
     throw new ToolError(`refusing: ${exists.length} file(s) already exist (paid audio is never replaced silently): ${exists.map((f) => path.basename(f)).join(", ")}. Add --overwrite to replace them.`);
@@ -705,12 +730,12 @@ const cmdDesign = async (a) => {
   console.log(`THIS WILL SPEND ~${n(cost)} characters (the preview text; charged once for all three previews, per ElevenLabs' guide).`);
   if (!a.yes) throw new ToolError("add --yes to spend");
   const mine = (f) => f === `${label}.json` || (f.startsWith(`${label}-`) && /^\d+\.mp3$/.test(f.slice(label.length + 1)));
-  const exists = fs.existsSync(a.out) ? fs.readdirSync(a.out).filter(mine) : [];
+  prepareOut(path.resolve(a.out));
+  const exists = fs.readdirSync(a.out).filter(mine);
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.join(", ")} already exist (paid audio is never replaced silently; nothing was sent). Use another --label, or add --overwrite to replace them.`);
   const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(seed !== undefined ? { seed } : {}) };
   const { json } = await api(k, "POST", "/v1/text-to-voice/design", { query: { output_format: OUTPUT_FORMAT }, body, timeoutMs: 240_000, paid: true });
   const previews = Array.isArray(json.previews) ? json.previews : [];
-  fs.mkdirSync(a.out, { recursive: true });
   const files = previews.map((p, i) => [path.join(a.out, `${label}-${i + 1}.mp3`), Buffer.from(String(p.audio_base_64 ?? ""), "base64")]);
   const meta = { at: new Date().toISOString(), description: desc, text: json.text ?? text, model_id: body.model_id,
     previews: previews.map((p, i) => ({ file: `${label}-${i + 1}.mp3`, generated_voice_id: p.generated_voice_id, duration_secs: p.duration_secs, language: p.language ?? null })) };
@@ -765,7 +790,7 @@ const cmdSay = async (a) => {
     if (!a["allow-unknown-quota"]) throw new ToolError("refusing: the balance is unknown (nothing was sent). Run `check`; add --allow-unknown-quota only if you accept spending blind.");
   } else if (s.characters > q.left) throw new ToolError(`refusing: ${n(s.characters)} characters needed, only ${n(q.left)} left (nothing was sent)`);
   if (!a.yes) throw new ToolError("refusing to spend without --yes (nothing was sent). Re-run the same command with --yes.", 2);
-  fs.mkdirSync(out, { recursive: true });
+  prepareOut(out);
   const exists = [files.mp3, files.alignment, files.words].filter((f) => fs.existsSync(f));
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.map((f) => path.basename(f)).join(", ")} already exist (paid audio is never replaced silently). Add --overwrite to replace them.`);
 
