@@ -235,3 +235,39 @@ test("paid audio is kept elsewhere if its folder disappears during the request",
     for (const m of r.text.matchAll(/[^\s,:]*(?::[^\s,]*)?\.recovered-[\w-]+\.json/g)) fs.rmSync(m[0], { force: true });
   }
 });
+
+test("design treats Voice and voice as the same label", async (t) => {
+  const s = await withServer(t);
+  assert.equal((await s.design("--yes", "--label", "voice")).code, 0);
+  assert.notEqual((await s.design("--yes", "--label", "Voice")).code, 0); // on Windows these are the same files
+  assert.equal(s.paid.length, 1);
+  assert.equal(read(s.out, "voice-1.mp3"), "paid audio 1");
+});
+
+test("design fails out loud when a paid answer has no audio, and keeps the rest", async (t) => {
+  for (const [name, list] of [["none", []], ["one empty", [{ generated_voice_id: "v1", audio_base_64: "" }, { generated_voice_id: "v2", audio_base_64: "aGk=" }]]]) {
+    const s = await withServer(t, { answer: (req, res) => { res.end(JSON.stringify({ previews: list })); return true; } });
+    const r = await s.design("--yes");
+    assert.notEqual(r.code, 0, name);
+    assert.match(r.text, /WAS BILLED/);
+    assert.deepEqual(mp3s(s.out), list.length ? ["design-2.mp3"] : []);
+    assert.ok(fs.existsSync(path.join(s.out, "design.json")));
+  }
+});
+
+test("a connection that breaks after sending says the request may have been billed, and is not retried", async (t) => {
+  const breaks = {
+    "before the answer": (req) => req.socket.destroy(),
+    "in the middle of the answer": (req, res) => { res.writeHead(200, { "content-length": 1000 }); res.write("{"); setTimeout(() => req.socket.destroy(), 50); },
+  };
+  for (const [name, cut] of Object.entries(breaks)) {
+    for (const command of ["speak", "say", "design"]) {
+      const s = await withServer(t, { answer: (req, res) => { cut(req, res); return true; } });
+      const r = await s[command]("--yes");
+      assert.notEqual(r.code, 0);
+      assert.match(r.text, /MAY HAVE BEEN BILLED/, `${command}, ${name}`);
+      assert.match(r.text, /recorded/, `${command} reads the account, ${name}`);
+      assert.equal(s.paid.length, 1);
+    }
+  }
+});

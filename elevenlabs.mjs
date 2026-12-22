@@ -301,7 +301,15 @@ const api = async (k, method, pathname, { query = {}, body, timeoutMs = 60_000, 
   if (res.status >= 300 && res.status < 400) {
     throw new ToolError(`${method} ${url.pathname} → HTTP ${res.status}: the server answered with a redirect${res.headers.get("location") ? ` (to ${redact(new URL(res.headers.get("location"), url).origin)})` : ""}; redirects are never followed, so the key went nowhere else${paid ? ". Whether this request was billed is unknown: run `check`" : ""}`);
   }
-  const raw = await res.text();
+  let raw;
+  try {
+    raw = await res.text();
+  } catch (e) {
+    const why = e?.cause?.code ?? e?.name ?? "error";
+    const err = new ToolError(`network: the answer from ${url.origin}${url.pathname} stopped half way (${why}).${paid ? " The request WAS sent and MAY HAVE BEEN BILLED. Run `check` and compare before retrying." : " (A free read: nothing is spent by it.)"}`);
+    err.maybeBilled = paid;
+    throw err;
+  }
   if (!res.ok) {
     const why = redact(errorText(raw)).replace(/\s+/g, " ").slice(0, 400);
     const hint = res.status === 401 ? " — the key was rejected (wrong, revoked, or missing a permission)" : res.status === 429 ? " — rate limit or quota" : "";
@@ -729,24 +737,40 @@ const cmdDesign = async (a) => {
   if (known(before) && cost > before.left) throw new ToolError(`not enough characters: ${n(cost)} needed, ${n(before.left)} left`);
   console.log(`THIS WILL SPEND ~${n(cost)} characters (the preview text; charged once for all three previews, per ElevenLabs' guide).`);
   if (!a.yes) throw new ToolError("add --yes to spend");
-  const mine = (f) => f === `${label}.json` || (f.startsWith(`${label}-`) && /^\d+\.mp3$/.test(f.slice(label.length + 1)));
+  const low = label.toLowerCase(); // Windows and macOS see Voice-1.mp3 and voice-1.mp3 as one file
+  const mine = (f) => f.toLowerCase() === `${low}.json` || (f.toLowerCase().startsWith(`${low}-`) && /^\d+\.mp3$/i.test(f.slice(label.length + 1)));
   prepareOut(path.resolve(a.out));
   const exists = fs.readdirSync(a.out).filter(mine);
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.join(", ")} already exist (paid audio is never replaced silently; nothing was sent). Use another --label, or add --overwrite to replace them.`);
   const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(seed !== undefined ? { seed } : {}) };
-  const { json } = await api(k, "POST", "/v1/text-to-voice/design", { query: { output_format: OUTPUT_FORMAT }, body, timeoutMs: 240_000, paid: true });
-  const previews = Array.isArray(json.previews) ? json.previews : [];
-  const files = previews.map((p, i) => [path.join(a.out, `${label}-${i + 1}.mp3`), Buffer.from(String(p.audio_base_64 ?? ""), "base64")]);
-  const meta = { at: new Date().toISOString(), description: desc, text: json.text ?? text, model_id: body.model_id,
-    previews: previews.map((p, i) => ({ file: `${label}-${i + 1}.mp3`, generated_voice_id: p.generated_voice_id, duration_secs: p.duration_secs, language: p.language ?? null })) };
-  writeSet([...files, [path.join(a.out, `${label}.json`), JSON.stringify(meta, null, 2)]], { paid: true });
-  for (const p of meta.previews) console.log(`  ${p.file}  ${Number(p.duration_secs ?? 0).toFixed(1)} s  generated_voice_id ${p.generated_voice_id}`);
+  const recorded = async () => {
+    try {
+      const after = await readQuota(k);
+      return `recorded: +${n(after.used - before.used)} characters (${quotaLine(after)}) — the counter may update late`;
+    } catch (e) {
+      return `recorded: unknown (${e.message}); run \`check\``;
+    }
+  };
+  let json;
   try {
-    const after = await readQuota(k);
-    console.log(`recorded: +${n(after.used - before.used)} characters (${quotaLine(after)}) — the counter may update late`);
+    ({ json } = await api(k, "POST", "/v1/text-to-voice/design", { query: { output_format: OUTPUT_FORMAT }, body, timeoutMs: 240_000, paid: true }));
   } catch (e) {
-    console.log(`recorded: unknown (${e.message}); run \`check\``);
+    throw new ToolError(`design FAILED: ${e?.message ?? e}\n    ${await recorded()}\nNot retried automatically.`);
   }
+  const all = Array.isArray(json?.previews) ? json.previews : [];
+  const previews = all.map((p, i) => ({ ...p, file: `${label}-${i + 1}.mp3` })).filter((p) => typeof p.audio_base_64 === "string" && p.audio_base_64);
+  const files = previews.map((p) => [path.join(a.out, p.file), Buffer.from(p.audio_base_64, "base64")]);
+  const meta = { at: new Date().toISOString(), description: desc, text: json?.text ?? text, model_id: body.model_id,
+    previews: previews.map((p) => ({ file: p.file, generated_voice_id: p.generated_voice_id, duration_secs: p.duration_secs, language: p.language ?? null })) };
+  try {
+    writeSet([...files, [path.join(a.out, `${label}.json`), redact(JSON.stringify(meta, null, 2))]], { paid: true });
+  } catch (e) {
+    throw new ToolError(`design WAS BILLED (${await recorded()}). The previews could not be saved under their normal names: ${e.message}`);
+  }
+  for (const p of meta.previews) console.log(`  ${p.file}  ${Number(p.duration_secs ?? 0).toFixed(1)} s  generated_voice_id ${p.generated_voice_id}`);
+  const line = await recorded();
+  if (!previews.length || previews.length < all.length) throw new ToolError(`design WAS BILLED (${line}), but ${all.length ? `${all.length - previews.length} of ${all.length} previews have` : "the answer has"} no audio. Saved: ${previews.map((p) => p.file).join(", ") || "none"}.`);
+  console.log(line);
   console.log(`saved ${previews.length} preview(s) to ${a.out} — nothing was added to the account`);
 };
 
