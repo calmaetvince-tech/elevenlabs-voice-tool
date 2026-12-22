@@ -52,10 +52,13 @@ export const parseScenes = (md) => {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
   const scenes = [];
   let cur = null;
+  let ruled = false; // a "---" has come after a scene
+  let afterRule = null; // the first line of text after a "---": fine as closing notes, lost if another scene follows
   let cutBy = null; // a non-scene heading that closed a scene: text after it (before the next scene or the rule) is lost
   lines.forEach((line, n) => {
     const h = /^##\s+(S\d{2})\s+[—–-]\s+(.+?)\s*$/.exec(line);
     if (h) {
+      if (afterRule) throw new Error(`SCRIPT.md: line ${afterRule} comes after a "---" but before ${h[1]}, so it would never be spoken. Remove the rule, or move the notes below the last scene.`);
       cur = { id: h[1], title: h[2], paras: [] };
       scenes.push(cur);
       cutBy = null;
@@ -64,7 +67,11 @@ export const parseScenes = (md) => {
     if (/^---+\s*$/.test(line)) {
       cur = null; // the rule ends the scenes (the note after "---" is never read)
       cutBy = null;
+      ruled = scenes.length > 0;
       return;
+    }
+    if (/^#{1,6}\s*S\s?\d+\b/i.test(line)) {
+      throw new Error(`SCRIPT.md: "${line.trim()}" (line ${n + 1}) looks like a scene but would be skipped. Write it as: ## S01 — Title (two digits, then a dash)`);
     }
     if (/^#{1,6}\s/.test(line)) {
       if (cur) cutBy = { id: cur.id, heading: line.trim(), line: n + 1 };
@@ -75,8 +82,10 @@ export const parseScenes = (md) => {
       throw new Error(`SCRIPT.md: the heading "${cutBy.heading}" (line ${cutBy.line}) inside ${cutBy.id} ends its spoken text early, but text follows it (line ${n + 1}) — that text would never be spoken. Move the heading or the text.`);
     }
     if (cur && line.trim()) cur.paras.push(line.trim());
+    else if (ruled && !afterRule && line.trim()) afterRule = n + 1;
   });
   const out = scenes.map((s) => ({ id: s.id, title: s.title, text: s.paras.join(" ") }));
+  if (!out.length) throw new Error("SCRIPT.md: no scenes found. A scene starts with a line like: ## S01 — Title");
   const empty = out.filter((s) => !s.text);
   if (empty.length) throw new Error(`SCRIPT.md: no spoken text under ${empty.map((s) => s.id).join(", ")}`);
   const ids = out.map((s) => s.id);

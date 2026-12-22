@@ -163,3 +163,16 @@ test("design does not replace earlier previews without --overwrite", async (t) =
   assert.equal((await design("--overwrite")).code, 0);
   assert.notEqual(fs.readFileSync(path.join(out, "design-1.mp3"), "utf8"), first);
 });
+
+test("a scene that would be dropped without a word stops the run", (t) => {
+  const dropped = {
+    "a heading that is nearly right": "## S1 — One\n\nHello there.\n\n## S02 — Two\n\nHello again.\n",
+    "no scenes at all": "# Title\n\nHello there.\n",
+    "text after a rule, with another scene below it": "## S01 — One\n\nHello there.\n\n---\n\nLost words.\n\n## S02 — Two\n\nHello again.\n",
+  };
+  for (const [name, script] of Object.entries(dropped)) {
+    assert.notEqual(setup(t, script).run("elevenlabs.mjs", "estimate", "--offline").code, 0, name);
+  }
+  const notes = "## S01 — One\n\nHello there.\n\n---\n\nNotes at the end are fine.\n";
+  assert.equal(setup(t, notes).run("elevenlabs.mjs", "estimate", "--offline").code, 0);
+});
