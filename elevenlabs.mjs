@@ -11,11 +11,13 @@
 //        [--no-context] [--accept-context-cost] [--allow-unknown-quota] [--overwrite] [--out dir]
 //        [--stability n] [--similarity n] [--style n] [--speed n] [--seed n]
 //   node elevenlabs.mjs words --scene S01|all [--out dir]   rebuild captions from a SAVED take (free, offline)
-//   node elevenlabs.mjs design --description "…" --text "…" --out dir [--label x] [--model id] [--seed n] [--overwrite] --yes
+//   node elevenlabs.mjs design --description "…" --text "…" --out dir [--label x] [--model id] [--seed n] [--overwrite] [--allow-unknown-quota] --yes
 //        Voice Design: three previews of a NEW voice (SPENDS the preview text's characters once); saves nothing to the account
 //   node elevenlabs.mjs speak ... --mock <fixture.json> --out <scratch dir>   the whole pipeline offline, no key
 //   node elevenlabs.mjs say --text "…" --label x --out <dir> --voice <id> [--model id] [--stability n] [--similarity n]
-//        [--style n] [--speed n] [--seed n] [--overwrite] [--allow-unknown-quota] --yes   ONE free-form line, SPENDS its characters
+//        [--style n] [--speed n] [--seed n] [--overwrite] [--allow-unknown-quota] [--scope S01] --yes   ONE free-form line, SPENDS its characters
+//        (--scope: also use the spoken forms that apply only to that scene)
+//   node elevenlabs.mjs table                    the list of spoken forms (free, offline)
 //
 // API (read from the official docs on 2026-10-01, not from memory):
 //   POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=mp3_44100_128   header xi-api-key
@@ -92,6 +94,8 @@ process.on("uncaughtException", (e) => fail(`error: ${e?.message ?? e}`));
 process.on("unhandledRejection", (e) => fail(`error: ${e?.message ?? e}`));
 // A paid request must not be cut off half way. Ctrl+C, a closing terminal or a closed output (`| head`) lets the scene
 // that is being paid for finish and be saved, and stops before the next one. A second Ctrl+C quits at once.
+// Windows does not always wait: it ends the process about 5 seconds after its window is closed, and at once when Ctrl+C
+// is pressed while PowerShell redirects the output. Nothing here can stop that, so the README says it.
 let paying = false;
 let stopAsked = null;
 const onSignal = (sig) => {
@@ -183,26 +187,43 @@ const prepareOut = (dir) => {
  * Holds these names in `dir` until this process ends, so that two runs at once cannot both pay for the same files.
  * A lock whose process is gone (a crash, a power cut) is taken over.
  */
+const held = [];
+process.on("exit", () => {
+  for (const file of held) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {
+      // the next run sees that this process is gone
+    }
+  }
+});
+const create = (file) => {
+  try {
+    fs.writeFileSync(file, String(process.pid), { flag: "wx" }); // fails if it exists: only one run can create it
+    return true;
+  } catch (e) {
+    if (e?.code === "EEXIST") return false;
+    throw new ToolError(`cannot create ${file} (${e?.code ?? e}): nothing was sent`);
+  }
+};
 const lock = (dir, names) => {
   for (const name of names) {
     const file = path.join(dir, `.${name.toLowerCase()}.lock`);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        fs.writeFileSync(file, String(process.pid), { flag: "wx" });
-        break;
-      } catch (e) {
-        if (e?.code !== "EEXIST") throw new ToolError(`cannot lock ${name} in ${dir} (${e?.code ?? e}): nothing was sent`);
-        if (attempt > 0 || !ownerIsGone(file)) throw new ToolError(`refusing: another run is recording ${name} in ${dir} (nothing was sent). If none is, delete ${file}`);
-        fs.rmSync(file, { force: true });
-      }
-    }
-    process.on("exit", () => {
-      try {
-        fs.rmSync(file, { force: true });
-      } catch {
-        // the next run sees that this process is gone
-      }
-    });
+    if (!create(file) && !takeOver(file)) throw new ToolError(`refusing: another run is recording ${name} in ${dir} (nothing was sent). If none is, delete ${file}`);
+    held.push(file);
+  }
+};
+/** Replaces the lock of a dead run. Only one run at a time may do it: another could remove the lock this one just made. */
+const takeOver = (file) => {
+  const turn = `${file}.takeover`;
+  if (!ownerIsGone(file)) return false;
+  if (!create(turn)) throw new ToolError(`refusing: another run is taking over ${file} (nothing was sent). If none is, delete ${turn}`);
+  try {
+    if (!ownerIsGone(file)) return false; // another run took it over before our turn
+    fs.rmSync(file, { force: true });
+    return create(file);
+  } finally {
+    fs.rmSync(turn, { force: true });
   }
 };
 const ownerIsGone = (file) => {
@@ -212,7 +233,7 @@ const ownerIsGone = (file) => {
     process.kill(pid, 0); // sends nothing: only asks if it exists
     return false;
   } catch (e) {
-    return e?.code === "ESRCH" || e?.code === "ENOENT";
+    return e?.code === "ESRCH";
   }
 };
 

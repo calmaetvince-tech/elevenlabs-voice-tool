@@ -140,7 +140,7 @@ const withServer = async (t, { account = () => ({ character_count: 0, character_
   const speak = (...more) => run("speak", "--scene", "all", "--voice", "VOICE00000", "--out", out, ...more);
   const say = (...more) => run("say", "--text", "One two three.", "--voice", "VOICE00000", "--label", "a", "--out", out, ...more);
   const design = (...more) => run("design", "--description", "A calm, warm narrator.", "--text", "A line to read aloud. ".repeat(6), "--out", out, ...more);
-  return { dir, out, paid, run, speak, say, design };
+  return { dir, out, env, paid, run, speak, say, design };
 };
 const read = (...p) => fs.readFileSync(path.join(...p), "utf8");
 
@@ -403,6 +403,36 @@ test("a lock left by a run that is gone does not block the next one", async (t) 
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
   fs.writeFileSync(path.join(s.out, ".a.lock"), String(gone));
   assert.equal((await s.say("--yes")).code, 0);
+});
+
+test("two runs that find the same lock of a dead run: only one takes it over and pays", async (t) => {
+  // slows down removing the lock, so that both runs have seen the dead one before either replaces it
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const slow = (ms) => {
+    const file = path.join(dir, `slow-${ms}.mjs`);
+    fs.writeFileSync(file, `import fs from "node:fs"; const rm = fs.rmSync; let first = true; fs.rmSync = (f, o) => { if (first && String(f).endsWith(".a.lock")) { first = false; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms}); } return rm(f, o); };`);
+    return `--import ${pathToFileURL(file).href}`;
+  };
+  const s = await withServer(t, { answer: (req, res, body, paid) => { const n = paid.length; setTimeout(() => res.end(JSON.stringify(speech(body.text, n))), 2000); return true; } });
+  fs.mkdirSync(s.out);
+  fs.writeFileSync(path.join(s.out, ".a.lock"), String(spawnSync(process.execPath, ["-e", ""]).pid));
+  const both = await Promise.all([500, 1200].map((ms) => {
+    s.env.NODE_OPTIONS = slow(ms); // read when the run starts, so each run gets its own
+    return s.say("--yes");
+  }));
+  assert.equal(s.paid.length, 1);
+  assert.deepEqual(both.map((r) => r.code === 0).sort(), [false, true]);
+  assert.deepEqual(fs.readdirSync(s.out).filter((f) => f.includes(".lock")), []);
+});
+
+test("a script with many scenes runs without warnings", (t) => {
+  const s = setup(t, Array.from({ length: 14 }, (_, i) => `## S${String(i + 1).padStart(2, "0")} — Part\n\nHello there.\n`).join("\n"));
+  assert.equal(s.run("make-mock-fixture.mjs", s.fixture).code, 0);
+  const r = s.speak("--yes");
+  assert.equal(r.code, 0, r.text);
+  assert.equal(mp3s(s.out).length, 14);
+  assert.doesNotMatch(r.text, /Warning/);
 });
 
 test("if the output is closed or the run is asked to stop, the scene being paid for is still saved and no other starts", async (t) => {

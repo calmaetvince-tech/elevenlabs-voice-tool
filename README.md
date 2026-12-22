@@ -46,7 +46,18 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 - Replace a take you already paid for, unless you add `--overwrite`.
 - Print your API key or write it to a file. It shows only the last four characters.
 - Retry a paid request by itself.
+- Start another scene after you press Ctrl+C. It saves the one being recorded first.
 - Guess what you meant. A misspelled or empty option, or script text that is outside a scene, stops the run before anything is sent.
+
+## When you can still lose a recording
+
+Let a paid run finish. On Windows, a scene that is being recorded can be paid for and lost if:
+
+- you close the window and the scene needs more than about 5 seconds
+- you press Ctrl+C a second time, or while PowerShell sends the output to a file or another command
+- PowerShell cuts the output short, for example with `Select-Object -First`
+
+Windows ends the program in these cases before it can save. Scenes that were already saved are safe.
 
 ## Tests
 
@@ -54,7 +65,7 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 npm test
 ```
 
-The 30 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
+The 32 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
 
 - the `--yes` rule, the balance check and stopping when the account records more characters than the tool quoted
 - keeping paid audio when its file cannot be replaced, the folder is gone, the connection breaks or you stop the run
