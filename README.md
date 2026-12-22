@@ -2,7 +2,7 @@
 
 A command-line tool that turns a Markdown script into narration with ElevenLabs, and gives you captions with a start and end time for every word.
 
-I built it with Claude Code, because every take costs characters. It shows you the cost first, and it sends nothing until you add `--yes`.
+Every take costs characters, so it shows you the cost first and sends nothing until you add `--yes`. Claude Code wrote the code, and other agents reviewed it.
 
 ![Terminal: without --yes the tool prints the cost and refuses. With --yes it saves the audio and the timed captions.](images/voice-run.png)
 
@@ -15,7 +15,7 @@ I built it with Claude Code, because every take costs characters. It shows you t
 1. It reads the scenes from a Markdown file.
 2. It looks up words that are written one way and said another. `app/page.tsx` is spoken as "app slash page dot T S X", but the caption still shows `app/page.tsx`. A code term that is missing from the list stops the run before you pay for it.
 3. It prints how many characters it will send and what is left on your account.
-4. After `--yes` it records one scene at a time. The audio is saved before anything else is checked, so a later error can't lose a take you paid for.
+4. After `--yes` it records one scene at a time. The audio is saved before anything else is checked. If it can't be saved where you asked, it goes to another file and the error tells you where.
 5. It turns the character times from ElevenLabs into word times, in a small JSON file per scene.
 
 ## Try it without an account
@@ -46,7 +46,7 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 - Replace a take you already paid for, unless you add `--overwrite`.
 - Print your API key or write it to a file. It shows only the last four characters.
 - Retry a paid request by itself.
-- Guess what you meant. A misspelled option, or a heading that is nearly a scene, stops the run before anything is sent.
+- Guess what you meant. A misspelled or empty option, or script text that is outside a scene, stops the run before anything is sent.
 
 ## Tests
 
@@ -54,6 +54,14 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 npm test
 ```
 
-Eleven tests cover the caption timing, the `--yes` rule, the balance check, overwriting, keeping paid audio, unknown options, scenes that would be skipped, and hiding the key on screen. They run offline and cost nothing. I checked each one by breaking the rule it guards and making sure it failed.
+The 25 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
+
+- the `--yes` rule, the balance check and stopping when the account counts more than was quoted
+- keeping paid audio when a file is locked, the folder is gone or the connection breaks
+- exact caption times
+- script text that would be skipped
+- hiding the key
+
+To check the tests themselves, the tool was broken on purpose in 34 places. The tests caught 32. Of the other two, one still stops before a paid request. The other is the check for a read-only folder, which has no test yet.
 
 I have run it on Windows only.
