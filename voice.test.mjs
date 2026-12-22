@@ -96,19 +96,6 @@ test("anything shaped like an ElevenLabs key is hidden", () => {
   assert.equal(r.stderr.trim(), "key [REDACTED]!");
 });
 
-test("audio that cannot take its normal name is kept under a recovered name", (t) => {
-  const s = setup(t);
-  s.run("make-mock-fixture.mjs", s.fixture);
-  fs.mkdirSync(path.join(s.out, "S01.mp3"), { recursive: true }); // a folder in the way: the rename fails on every system
-  const r = s.speak("--yes", "--overwrite");
-  assert.notEqual(r.code, 0);
-  const kept = fs.readdirSync(s.out).filter((f) => /^S01\.recovered-.*\.mp3$/.test(f));
-  assert.equal(kept.length, 1);
-  const { responses } = JSON.parse(fs.readFileSync(s.fixture, "utf8"));
-  assert.deepEqual(fs.readFileSync(path.join(s.out, kept[0])), Buffer.from(responses.S01.audio_base64, "base64"));
-  assert.ok(r.text.includes(kept[0]), "the message names the file");
-});
-
 // A server on this machine that stands in for the API. The key is fake, and with no PATH the tool cannot run `reg`,
 // so a real key saved in Windows is never read here.
 const FAKE_KEY = "sk_" + "0".repeat(24);
@@ -360,4 +347,41 @@ test("a redirect is not followed, so the key goes nowhere else", async (t) => {
   const s = await withServer(t, { answer: (req, res, body, paid) => { if (paid.length > 1) return false; res.writeHead(307, { location: "/elsewhere" }); res.end(); return true; } });
   assert.notEqual((await s.say("--yes")).code, 0);
   assert.equal(s.paid.length, 1);
+});
+
+test("if the old captions cannot be removed, the message still says it was billed and where the audio is", async (t) => {
+  for (const [command, file] of [["speak", "S01"], ["say", "a"]]) {
+    const s = await withServer(t);
+    fs.mkdirSync(path.join(s.out, `${file}.words.json`, "x"), { recursive: true }); // cannot be replaced or removed, like a file open elsewhere
+    const r = await s[command]("--yes", "--overwrite");
+    assert.notEqual(r.code, 0);
+    assert.match(r.text, /WAS BILLED/);
+    assert.ok(r.text.includes(`${file}.mp3`));
+    assert.match(r.text, /do NOT fit/);
+    assert.equal(read(s.out, `${file}.mp3`), "paid audio 1");
+  }
+});
+
+test("synthetic audio never replaces a take that is not synthetic, even with --overwrite", (t) => {
+  const s = setup(t);
+  s.run("make-mock-fixture.mjs", s.fixture);
+  assert.equal(s.speak("--yes").code, 0);
+  assert.equal(s.speak("--yes", "--overwrite").code, 0); // over its own synthetic files: fine, the demo does this
+  fs.rmSync(path.join(s.out, "S01.alignment.json"));
+  fs.writeFileSync(path.join(s.out, "S01.mp3"), "a take I paid for");
+  assert.notEqual(s.speak("--yes", "--overwrite").code, 0);
+  assert.equal(read(s.out, "S01.mp3"), "a take I paid for");
+});
+
+test("audio that cannot take its normal name is kept under a recovered name", async (t) => {
+  for (const [command, file] of [["speak", "S01"], ["say", "a"]]) {
+    const s = await withServer(t);
+    fs.mkdirSync(path.join(s.out, `${file}.mp3`), { recursive: true }); // a folder in the way: the rename fails on every system
+    const r = await s[command]("--yes", "--overwrite");
+    assert.notEqual(r.code, 0);
+    const kept = fs.readdirSync(s.out).filter((f) => f.startsWith(`${file}.recovered-`) && f.endsWith(".mp3"));
+    assert.equal(kept.length, 1);
+    assert.equal(read(s.out, kept[0]), "paid audio 1");
+    assert.ok(r.text.includes(kept[0]), "the message names the file");
+  }
 });

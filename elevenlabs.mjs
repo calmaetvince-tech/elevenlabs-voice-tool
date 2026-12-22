@@ -520,6 +520,24 @@ const makeLedger = (k, q0) => {
   };
 };
 
+/** Removes captions of an earlier take, which would not fit the new audio. → "" or a sentence for the error; never throws. */
+const dropOldCaptions = (file) => {
+  try {
+    fs.rmSync(file, { force: true });
+    return "";
+  } catch (e) {
+    return ` The old ${path.basename(file)} could not be removed (${e?.code ?? e}) and its times do NOT fit this audio.`;
+  }
+};
+/** Was every file of this scene made by --mock? If its timings file does not say so, it may be a paid take. */
+const isSynthetic = (files) => {
+  try {
+    return JSON.parse(fs.readFileSync(files.alignment, "utf8")).request.mock === true;
+  } catch {
+    return false;
+  }
+};
+
 /** The --mock fixture. Anything that is not a fixture stops here: it must never fall through to a paid run. */
 const readMock = (file) => {
   const mock = JSON.parse(fs.readFileSync(path.resolve(file), "utf8"));
@@ -583,6 +601,10 @@ const cmdSpeak = async (a) => {
   const exists = picked.flatMap((s) => Object.values(sceneFiles(out, s.id))).filter((f) => fs.existsSync(f));
   if (exists.length && !a.overwrite) {
     throw new ToolError(`refusing: ${exists.length} file(s) already exist (paid audio is never replaced silently): ${exists.map((f) => path.basename(f)).join(", ")}. Add --overwrite to replace them.`);
+  }
+  if (mock) {
+    const real = picked.map((s) => sceneFiles(out, s.id)).filter((f) => fs.existsSync(f.mp3) && !isSynthetic(f));
+    if (real.length) throw new ToolError(`refusing: ${real.map((f) => path.basename(f.mp3)).join(", ")} was not made by --mock, so it may be paid audio. Synthetic audio never replaces it; choose another --out.`);
   }
 
   // 3 · one request per scene, with the neighbouring scenes as context (unless --no-context)
@@ -650,13 +672,13 @@ const cmdSpeak = async (a) => {
       fs.rmSync(files.failed, { force: true });
     } catch (e) {
       const reason = e?.message ?? String(e);
-      fs.rmSync(files.words, { force: true }); // captions of an earlier take would not fit this audio
+      const old = dropOldCaptions(files.words);
       try {
         writeSet([[files.failed, JSON.stringify({ scene: s.id, reason, at: new Date().toISOString(), rebuild: `node elevenlabs.mjs words --scene ${s.id}${a.out ? ` --out "${a.out}"` : ""}` }, null, 2) + "\n"]]);
       } catch {
         // the reason is printed below either way
       }
-      throw await paidFail(`Captions not built because: ${reason}. (Rebuild them later, free and offline: node elevenlabs.mjs words --scene ${s.id}${a.out ? ` --out "${a.out}"` : ""}.)`, `Audio kept at ${files.mp3} (raw alignment: ${path.basename(files.alignment)}).`);
+      throw await paidFail(`Captions not built because: ${reason}. (Rebuild them later, free and offline: node elevenlabs.mjs words --scene ${s.id}${a.out ? ` --out "${a.out}"` : ""}.)`, `Audio kept at ${files.mp3} (raw alignment: ${path.basename(files.alignment)}).${old}`);
     }
     const last = words[words.length - 1];
     console.log(`${s.id} saved: ${s.id}.mp3, ${s.id}.alignment.json, ${s.id}.words.json · ${words.length}/${s.tokens.length} caption words map back · voice ends ${last.end.toFixed(2)} s`);
@@ -858,9 +880,9 @@ const cmdSay = async (a) => {
     words = buildWords(s, res.alignment);
     writeSet([[files.words, wordsJson(words)]]);
   } catch (e) {
-    fs.rmSync(files.words, { force: true }); // captions of an earlier take would not fit this audio
+    const old = dropOldCaptions(files.words);
     const rec = await ledger.read(s, s.characters, 0);
-    throw new ToolError(`${label} WAS BILLED (${rec.line}). Audio kept at ${files.mp3}. Captions not built because: ${e?.message ?? e}`);
+    throw new ToolError(`${label} WAS BILLED (${rec.line}). Audio kept at ${files.mp3}.${old} Captions not built because: ${e?.message ?? e}`);
   }
   console.log(`${label} saved: ${label}.mp3, ${label}.alignment.json, ${label}.words.json · ${words.length} caption words · voice ${words[0].start.toFixed(3)}–${words[words.length - 1].end.toFixed(3)} s`);
   for (const w of words) console.log(`    ${JSON.stringify(w.text).padEnd(16)} ${w.start.toFixed(3)}–${w.end.toFixed(3)} s`);

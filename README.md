@@ -54,7 +54,7 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 npm test
 ```
 
-The 25 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
+The 27 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
 
 - the `--yes` rule, the balance check and stopping when the account counts more than was quoted
 - keeping paid audio when a file is locked, the folder is gone or the connection breaks
