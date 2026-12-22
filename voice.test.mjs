@@ -1,8 +1,9 @@
-// Everything here runs with --mock: no key is read, no network is used, nothing is spent.
+// Nothing here is spent and no real key is read: the tests use --mock, or a fake key and a server on this machine.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -106,4 +107,46 @@ test("audio that cannot take its normal name is kept under a recovered name", (t
   const { responses } = JSON.parse(fs.readFileSync(s.fixture, "utf8"));
   assert.deepEqual(fs.readFileSync(path.join(s.out, kept[0])), Buffer.from(responses.S01.audio_base64, "base64"));
   assert.ok(r.text.includes(kept[0]), "the message names the file");
+});
+
+// A server on this machine that stands in for the API. The key is fake, and with no PATH the tool cannot run `reg`,
+// so a real key saved in Windows is never read here.
+const FAKE_KEY = "sk_" + "0".repeat(24);
+const withServer = async (t) => {
+  const paid = [];
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      if (req.method === "POST") paid.push(req.url);
+      res.setHeader("content-type", "application/json");
+      const audio = Buffer.from(`paid audio ${paid.length}`).toString("base64");
+      res.end(JSON.stringify(req.method === "GET"
+        ? { tier: "fake", status: "active", character_count: 0, character_limit: 100000 }
+        : { previews: [1, 2, 3].map((i) => ({ generated_voice_id: `v${i}`, audio_base_64: audio, duration_secs: 1 })) }));
+    });
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  t.after(() => server.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { PATH: "", SystemRoot: process.env.SystemRoot, ELEVENLABS_API_KEY: FAKE_KEY, ELEVENLABS_API_BASE: `http://127.0.0.1:${server.address().port}` };
+  const run = (...args) => new Promise((ok) => {
+    let text = "";
+    const p = spawn(process.execPath, [path.join(here, "elevenlabs.mjs"), ...args], { cwd: dir, env });
+    p.stdout.on("data", (d) => (text += d));
+    p.stderr.on("data", (d) => (text += d));
+    p.on("close", (code) => ok({ code, text }));
+  });
+  return { dir, paid, run };
+};
+
+test("an option the command does not have stops the run before any request", async (t) => {
+  const s = await withServer(t);
+  const line = ["say", "--text", "Hello there.", "--voice", "VOICE00000", "--label", "a", "--out", path.join(s.dir, "o"), "--yes"];
+  for (const extra of [["--mock", "fixture.json"], ["--stabilty", "0.1"]]) {
+    const r = await s.run(...line, ...extra);
+    assert.notEqual(r.code, 0);
+    assert.ok(r.text.includes(extra[0]), "the message names the option");
+  }
+  assert.deepEqual(s.paid, []);
 });

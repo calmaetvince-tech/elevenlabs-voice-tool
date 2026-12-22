@@ -313,7 +313,26 @@ const n = (v) => (Number.isFinite(v) ? v.toLocaleString("en-US") : "?");
 const quotaLine = (q) => `account: tier ${q.tier} · status ${q.status} · characters ${n(q.used)} used of ${n(q.limit)} → ${n(q.left)} left (resets ${q.resets})`;
 
 // ================================ commands ================================
-const BOOL_FLAGS = ["--yes", "--overwrite", "--offline", "--all", "--no-context", "--accept-context-cost", "--allow-unknown-quota"];
+const BOOL_FLAGS = ["--yes", "--overwrite", "--offline", "--no-context", "--accept-context-cost", "--allow-unknown-quota"];
+// Every option each command reads. Anything else is refused: a misspelled --stability, or --mock on a command that has no
+// offline mode, must stop here and not end in a paid request with the default settings.
+const VOICE_OPTIONS = ["voice", "model", "stability", "similarity", "style", "speed", "seed", "out", "overwrite", "allow-unknown-quota", "yes"];
+const OPTIONS = {
+  key: [], check: [], table: [],
+  voices: ["search"],
+  estimate: ["offline", "no-context"],
+  speak: [...VOICE_OPTIONS, "scene", "no-context", "accept-context-cost", "mock"],
+  say: [...VOICE_OPTIONS, "text", "label", "scope"],
+  words: ["scene", "out"],
+  design: ["description", "text", "out", "label", "model", "seed", "allow-unknown-quota", "yes"],
+};
+const checkOptions = (cmd, a) => {
+  const unknown = Object.keys(a).filter((name) => name !== "_" && !OPTIONS[cmd].includes(name));
+  if (unknown.length) {
+    throw new ToolError(`${cmd} has no option ${unknown.map((name) => `--${name}`).join(", ")} (nothing was sent). It has: ${OPTIONS[cmd].map((name) => `--${name}`).join(" ") || "no options"}`, 2);
+  }
+  if (a._.length > 1) throw new ToolError(`${cmd}: what is "${a._.slice(1).join(" ")}"? (nothing was sent) Text with spaces needs quotes.`, 2);
+};
 const parseArgs = (argv) => {
   const a = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -783,6 +802,7 @@ const USAGE = `usage: node elevenlabs.mjs <key|check|voices|estimate|speak|say|w
 const main = async () => {
   const a = parseArgs(process.argv.slice(2));
   const cmd = a._[0];
+  if (Object.hasOwn(OPTIONS, cmd)) checkOptions(cmd, a);
   if (cmd === "key") return cmdKey();
   if (cmd === "check") return cmdCheck();
   if (cmd === "voices") return cmdVoices(a);
