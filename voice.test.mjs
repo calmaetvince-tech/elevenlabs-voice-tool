@@ -112,17 +112,29 @@ test("audio that cannot take its normal name is kept under a recovered name", (t
 // A server on this machine that stands in for the API. The key is fake, and with no PATH the tool cannot run `reg`,
 // so a real key saved in Windows is never read here.
 const FAKE_KEY = "sk_" + "0".repeat(24);
-const withServer = async (t) => {
+// The fake speech answer gives every character 50 ms, so the right caption times are known exactly.
+const speech = (text, n) => ({
+  audio_base64: Buffer.from(`paid audio ${n}`).toString("base64"),
+  alignment: {
+    characters: [...text],
+    character_start_times_seconds: [...text].map((_, i) => i * 0.05),
+    character_end_times_seconds: [...text].map((_, i) => (i + 1) * 0.05),
+  },
+});
+const previews = (n) => ({ previews: [1, 2, 3].map((i) => ({ generated_voice_id: `v${i}`, audio_base_64: Buffer.from(`paid audio ${n}`).toString("base64"), duration_secs: 1 })) });
+/** account(paid) → the subscription answer; answer(req, res, body, paid) → true if it answered a paid request itself. */
+const withServer = async (t, { account = () => ({ character_count: 0, character_limit: 100000 }), answer = () => false } = {}) => {
   const paid = [];
   const server = http.createServer((req, res) => {
-    req.resume();
+    let raw = "";
+    req.on("data", (d) => (raw += d));
     req.on("end", () => {
-      if (req.method === "POST") paid.push(req.url);
       res.setHeader("content-type", "application/json");
-      const audio = Buffer.from(`paid audio ${paid.length}`).toString("base64");
-      res.end(JSON.stringify(req.method === "GET"
-        ? { tier: "fake", status: "active", character_count: 0, character_limit: 100000 }
-        : { previews: [1, 2, 3].map((i) => ({ generated_voice_id: `v${i}`, audio_base_64: audio, duration_secs: 1 })) }));
+      if (req.method === "GET") return res.end(JSON.stringify({ tier: "fake", status: "active", ...account(paid) }));
+      const body = JSON.parse(raw);
+      paid.push(body);
+      if (answer(req, res, body, paid)) return;
+      res.end(JSON.stringify(req.url.includes("/design") ? previews(paid.length) : speech(body.text, paid.length)));
     });
   });
   await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
@@ -137,8 +149,13 @@ const withServer = async (t) => {
     p.stderr.on("data", (d) => (text += d));
     p.on("close", (code) => ok({ code, text }));
   });
-  return { dir, paid, run };
+  const out = path.join(dir, "out");
+  const speak = (...more) => run("speak", "--scene", "all", "--voice", "VOICE00000", "--out", out, ...more);
+  const say = (...more) => run("say", "--text", "One two three.", "--voice", "VOICE00000", "--label", "a", "--out", out, ...more);
+  const design = (...more) => run("design", "--description", "A calm, warm narrator.", "--text", "A line to read aloud. ".repeat(6), "--out", out, ...more);
+  return { dir, out, paid, run, speak, say, design };
 };
+const read = (...p) => fs.readFileSync(path.join(...p), "utf8");
 
 test("an option the command does not have stops the run before any request", async (t) => {
   const s = await withServer(t);
@@ -175,4 +192,19 @@ test("a scene that would be dropped without a word stops the run", (t) => {
   }
   const notes = "## S01 — One\n\nHello there.\n\n---\n\nNotes at the end are fine.\n";
   assert.equal(setup(t, notes).run("elevenlabs.mjs", "estimate", "--offline").code, 0);
+});
+
+test("an empty value or a broken fixture never turns into a paid request", async (t) => {
+  const s = await withServer(t);
+  const nothing = path.join(s.dir, "null.json");
+  fs.writeFileSync(nothing, "null");
+  for (const r of [
+    await s.speak("--yes", "--mock", ""),
+    await s.speak("--yes", "--mock", nothing),
+    await s.speak("--yes", "--stability", ""),
+    await s.say("--yes", "--stability", " "),
+    await s.say("--yes", "--speed", "fast"),
+    await s.design("--yes", "--seed", "abc"),
+  ]) assert.notEqual(r.code, 0);
+  assert.deepEqual(s.paid, []);
 });

@@ -331,6 +331,9 @@ const checkOptions = (cmd, a) => {
   if (unknown.length) {
     throw new ToolError(`${cmd} has no option ${unknown.map((name) => `--${name}`).join(", ")} (nothing was sent). It has: ${OPTIONS[cmd].map((name) => `--${name}`).join(" ") || "no options"}`, 2);
   }
+  // an unset shell variable arrives here as "": it must not mean "use the default", least of all for --mock
+  const empty = Object.keys(a).filter((name) => typeof a[name] === "string" && !a[name].trim());
+  if (empty.length) throw new ToolError(`${empty.map((name) => `--${name}`).join(", ")} has an empty value (nothing was sent)`, 2);
   if (a._.length > 1) throw new ToolError(`${cmd}: what is "${a._.slice(1).join(" ")}"? (nothing was sent) Text with spaces needs quotes.`, 2);
 };
 const parseArgs = (argv) => {
@@ -482,8 +485,15 @@ const makeLedger = (k, q0) => {
   };
 };
 
+/** The --mock fixture. Anything that is not a fixture stops here: it must never fall through to a paid run. */
+const readMock = (file) => {
+  const mock = JSON.parse(fs.readFileSync(path.resolve(file), "utf8"));
+  if (!mock || typeof mock !== "object" || !mock.responses || typeof mock.responses !== "object") throw new ToolError(`--mock ${file} is not a fixture (nothing was sent). Make one with: node make-mock-fixture.mjs <file>`);
+  return mock;
+};
+
 const cmdSpeak = async (a) => {
-  const mock = a.mock ? JSON.parse(fs.readFileSync(path.resolve(a.mock), "utf8")) : null;
+  const mock = a.mock === undefined ? null : readMock(a.mock);
   if (mock) networkAllowed = false; // --mock: no network at all, no key
   const scenes = episodeScenes();
   const picked = pickScenes(scenes, a.scene);
@@ -684,6 +694,7 @@ const cmdDesign = async (a) => {
   if (charsOf(text) < 100 || charsOf(text) > 1000) throw new ToolError(`design needs --text "…" (the preview line) of 100–1000 characters (got ${charsOf(text)})`);
   if (!a.out) throw new ToolError("design needs --out <dir> (a scratch folder for the three previews)");
   const label = String(a.label ?? "design").replace(/[^A-Za-z0-9_-]/g, "_");
+  const seed = num(a, "seed", 0, 4294967295);
   const k = requireKey();
   console.log(keyLine(k));
   const before = await readQuota(k);
@@ -696,7 +707,7 @@ const cmdDesign = async (a) => {
   const mine = (f) => f === `${label}.json` || (f.startsWith(`${label}-`) && /^\d+\.mp3$/.test(f.slice(label.length + 1)));
   const exists = fs.existsSync(a.out) ? fs.readdirSync(a.out).filter(mine) : [];
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.join(", ")} already exist (paid audio is never replaced silently; nothing was sent). Use another --label, or add --overwrite to replace them.`);
-  const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(a.seed ? { seed: Number(a.seed) } : {}) };
+  const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(seed !== undefined ? { seed } : {}) };
   const { json } = await api(k, "POST", "/v1/text-to-voice/design", { query: { output_format: OUTPUT_FORMAT }, body, timeoutMs: 240_000, paid: true });
   const previews = Array.isArray(json.previews) ? json.previews : [];
   fs.mkdirSync(a.out, { recursive: true });
