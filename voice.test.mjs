@@ -150,3 +150,16 @@ test("an option the command does not have stops the run before any request", asy
   }
   assert.deepEqual(s.paid, []);
 });
+
+test("design does not replace earlier previews without --overwrite", async (t) => {
+  const s = await withServer(t);
+  const out = path.join(s.dir, "previews");
+  const design = (...more) => s.run("design", "--description", "A calm, warm narrator.", "--text", "A line to read aloud. ".repeat(6), "--out", out, "--yes", ...more);
+  assert.equal((await design()).code, 0);
+  const first = fs.readFileSync(path.join(out, "design-1.mp3"), "utf8");
+  assert.notEqual((await design()).code, 0);
+  assert.equal(s.paid.length, 1, "refused before paying");
+  assert.equal(fs.readFileSync(path.join(out, "design-1.mp3"), "utf8"), first);
+  assert.equal((await design("--overwrite")).code, 0);
+  assert.notEqual(fs.readFileSync(path.join(out, "design-1.mp3"), "utf8"), first);
+});

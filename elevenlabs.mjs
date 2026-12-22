@@ -11,7 +11,7 @@
 //        [--no-context] [--accept-context-cost] [--allow-unknown-quota] [--overwrite] [--out dir]
 //        [--stability n] [--similarity n] [--style n] [--speed n] [--seed n]
 //   node elevenlabs.mjs words --scene S01|all [--out dir]   rebuild captions from a SAVED take (free, offline)
-//   node elevenlabs.mjs design --description "…" --text "…" --out dir [--label x] [--model id] [--seed n] --yes
+//   node elevenlabs.mjs design --description "…" --text "…" --out dir [--label x] [--model id] [--seed n] [--overwrite] --yes
 //        Voice Design: three previews of a NEW voice (SPENDS the preview text's characters once); saves nothing to the account
 //   node elevenlabs.mjs speak ... --mock <fixture.json> --out <scratch dir>   the whole pipeline offline, no key
 //   node elevenlabs.mjs say --text "…" --label x --out <dir> --voice <id> [--model id] [--stability n] [--similarity n]
@@ -324,7 +324,7 @@ const OPTIONS = {
   speak: [...VOICE_OPTIONS, "scene", "no-context", "accept-context-cost", "mock"],
   say: [...VOICE_OPTIONS, "text", "label", "scope"],
   words: ["scene", "out"],
-  design: ["description", "text", "out", "label", "model", "seed", "allow-unknown-quota", "yes"],
+  design: ["description", "text", "out", "label", "model", "seed", "overwrite", "allow-unknown-quota", "yes"],
 };
 const checkOptions = (cmd, a) => {
   const unknown = Object.keys(a).filter((name) => name !== "_" && !OPTIONS[cmd].includes(name));
@@ -693,6 +693,9 @@ const cmdDesign = async (a) => {
   if (known(before) && cost > before.left) throw new ToolError(`not enough characters: ${n(cost)} needed, ${n(before.left)} left`);
   console.log(`THIS WILL SPEND ~${n(cost)} characters (the preview text; charged once for all three previews, per ElevenLabs' guide).`);
   if (!a.yes) throw new ToolError("add --yes to spend");
+  const mine = (f) => f === `${label}.json` || (f.startsWith(`${label}-`) && /^\d+\.mp3$/.test(f.slice(label.length + 1)));
+  const exists = fs.existsSync(a.out) ? fs.readdirSync(a.out).filter(mine) : [];
+  if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.join(", ")} already exist (paid audio is never replaced silently; nothing was sent). Use another --label, or add --overwrite to replace them.`);
   const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(a.seed ? { seed: Number(a.seed) } : {}) };
   const { json } = await api(k, "POST", "/v1/text-to-voice/design", { query: { output_format: OUTPUT_FORMAT }, body, timeoutMs: 240_000, paid: true });
   const previews = Array.isArray(json.previews) ? json.previews : [];
