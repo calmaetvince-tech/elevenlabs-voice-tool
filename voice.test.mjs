@@ -307,3 +307,55 @@ test("when a new take has no usable timings, the old captions do not stay beside
     assert.ok(!fs.existsSync(path.join(s.out, `${file}.words.json`)));
   }
 });
+
+test("a paid run saves the audio and captions with the exact times, and no key", async (t) => {
+  const s = await withServer(t);
+  const spoken = await s.speak("--yes");
+  assert.equal(spoken.code, 0, spoken.text);
+  assert.deepEqual(s.paid.map((b) => b.text), episodeScenes().map((x) => x.text));
+  assert.deepEqual(["S01.mp3", "S02.mp3"].map((f) => read(s.out, f)), ["paid audio 1", "paid audio 2"]);
+  const said = await s.say("--yes");
+  assert.equal(said.code, 0, said.text);
+  assert.equal(read(s.out, "a.mp3"), "paid audio 3");
+  const words = JSON.parse(read(s.out, "a.words.json")).words.map((w) => [w.text, Math.round(w.start * 1000), Math.round(w.end * 1000)]);
+  assert.deepEqual(words, [["One", 0, 150], ["two", 200, 350], ["three.", 400, 650]]);
+  for (const f of fs.readdirSync(s.out)) assert.ok(!read(s.out, f).includes(FAKE_KEY), f);
+  assert.ok(!(spoken.text + said.text).includes(FAKE_KEY));
+});
+
+test("no paid command sends anything without --yes, or when the balance is unknown or too low", async (t) => {
+  for (const command of ["speak", "say", "design"]) {
+    const normal = await withServer(t);
+    const r = await normal[command]();
+    assert.notEqual(r.code, 0);
+    assert.match(r.text, /WILL SPEND/);
+    for (const [name, account] of [["unknown", {}], ["too low", { character_count: 99999, character_limit: 100000 }]]) {
+      const s = await withServer(t, { account: () => account });
+      assert.notEqual((await s[command]("--yes")).code, 0, `${command}, ${name}`);
+      normal.paid.push(...s.paid);
+    }
+    assert.deepEqual(normal.paid, [], command);
+  }
+});
+
+test("say does not replace a paid take without --overwrite", async (t) => {
+  const s = await withServer(t);
+  assert.equal((await s.say("--yes")).code, 0);
+  assert.notEqual((await s.say("--yes")).code, 0);
+  assert.equal(s.paid.length, 1);
+  assert.equal(read(s.out, "a.mp3"), "paid audio 1");
+});
+
+test("speak stops before the next scene when the account records more than was quoted", async (t) => {
+  const s = await withServer(t, { account: (paid) => ({ character_count: paid.length * 5000, character_limit: 100000 }) });
+  const r = await s.speak("--yes", "--no-context");
+  assert.notEqual(r.code, 0);
+  assert.match(r.text, /STOPPED/);
+  assert.equal(s.paid.length, 1);
+});
+
+test("a redirect is not followed, so the key goes nowhere else", async (t) => {
+  const s = await withServer(t, { answer: (req, res, body, paid) => { if (paid.length > 1) return false; res.writeHead(307, { location: "/elsewhere" }); res.end(); return true; } });
+  assert.notEqual((await s.say("--yes")).code, 0);
+  assert.equal(s.paid.length, 1);
+});
