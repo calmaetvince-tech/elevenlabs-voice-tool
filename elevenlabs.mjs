@@ -90,6 +90,16 @@ const fail = (msg, code = 1) => {
 };
 process.on("uncaughtException", (e) => fail(`error: ${e?.message ?? e}`));
 process.on("unhandledRejection", (e) => fail(`error: ${e?.message ?? e}`));
+// A paid request must not be cut off half way. Ctrl+C, a closing terminal or a closed output (`| head`) lets the scene
+// that is being paid for finish and be saved, and stops before the next one. A second Ctrl+C quits at once.
+let paying = false;
+let stopAsked = null;
+const onSignal = (sig) => {
+  if (!paying || stopAsked) process.exit(130);
+  stopAsked = sig;
+  console.error(`${sig}: saving what is being paid for, then stopping. Press again to quit now (it may be lost).`);
+};
+for (const stream of [process.stdout, process.stderr]) stream.on("error", () => (stopAsked ??= "the output was closed"));
 class ToolError extends Error {
   constructor(message, code = 1) {
     super(message);
@@ -166,6 +176,43 @@ const prepareOut = (dir) => {
     fs.rmSync(probe);
   } catch (e) {
     throw new ToolError(`cannot write to ${dir} (${e?.code ?? e}): nothing was sent. Choose another --out.`);
+  }
+};
+
+/**
+ * Holds these names in `dir` until this process ends, so that two runs at once cannot both pay for the same files.
+ * A lock whose process is gone (a crash, a power cut) is taken over.
+ */
+const lock = (dir, names) => {
+  for (const name of names) {
+    const file = path.join(dir, `.${name.toLowerCase()}.lock`);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        fs.writeFileSync(file, String(process.pid), { flag: "wx" });
+        break;
+      } catch (e) {
+        if (e?.code !== "EEXIST") throw new ToolError(`cannot lock ${name} in ${dir} (${e?.code ?? e}): nothing was sent`);
+        if (attempt > 0 || !ownerIsGone(file)) throw new ToolError(`refusing: another run is recording ${name} in ${dir} (nothing was sent). If none is, delete ${file}`);
+        fs.rmSync(file, { force: true });
+      }
+    }
+    process.on("exit", () => {
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        // the next run sees that this process is gone
+      }
+    });
+  }
+};
+const ownerIsGone = (file) => {
+  try {
+    const pid = Number(fs.readFileSync(file, "utf8"));
+    if (!Number.isInteger(pid) || pid < 1) return false; // being written right now, or not ours
+    process.kill(pid, 0); // sends nothing: only asks if it exists
+    return false;
+  } catch (e) {
+    return e?.code === "ESRCH" || e?.code === "ENOENT";
   }
 };
 
@@ -279,6 +326,7 @@ const NEVER_SENT = /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EAI_NONAME|EAI_FAIL|ENETU
 export const neverSent = (code) => NEVER_SENT.test(String(code));
 const api = async (k, method, pathname, { query = {}, body, timeoutMs = 60_000, paid = false } = {}) => {
   if (!networkAllowed) throw new ToolError("network is disabled in --mock mode");
+  if (paid) paying = true;
   const url = new URL(pathname, apiBase());
   for (const [q, v] of Object.entries(query)) if (v !== undefined && v !== null) url.searchParams.set(q, String(v));
   let res;
@@ -598,6 +646,7 @@ const cmdSpeak = async (a) => {
 
   // 2 · never overwrite audio that was paid for
   prepareOut(out);
+  lock(out, picked.map((s) => s.id));
   const exists = picked.flatMap((s) => Object.values(sceneFiles(out, s.id))).filter((f) => fs.existsSync(f));
   if (exists.length && !a.overwrite) {
     throw new ToolError(`refusing: ${exists.length} file(s) already exist (paid audio is never replaced silently): ${exists.map((f) => path.basename(f)).join(", ")}. Add --overwrite to replace them.`);
@@ -616,6 +665,7 @@ const cmdSpeak = async (a) => {
     return `Saved complete before this: ${done.length ? done.join(", ") : "none"}.${rest.length ? ` Not spoken (nothing sent): ${rest.join(", ")}.` : ""} Not retried automatically.`;
   };
   for (const s of picked) {
+    if (stopAsked) throw new ToolError(`stopped (${stopAsked}) before ${s.id}: nothing was sent for it.\nSaved complete before this: ${done.length ? done.join(", ") : "none"}.`, 130);
     const { prev, next, chars: ctxChars } = contextOf(scenes, s, withContext);
     const files = sceneFiles(out, s.id);
     const body = { text: s.text, model_id: model, voice_settings: settings, previous_text: prev, next_text: next, ...(seed !== undefined ? { seed } : {}) };
@@ -686,6 +736,7 @@ const cmdSpeak = async (a) => {
       if (s.tokens[j].sub) console.log(`    ${JSON.stringify(s.tokens[j].spoken)} → ${JSON.stringify(w.text)}  ${w.start.toFixed(3)}–${w.end.toFixed(3)} s`);
     });
     done.push(s.id);
+    paying = false;
 
     // the recorded cost of this scene, from the account itself — and a stop if it is more than was quoted
     if (!mock) {
@@ -767,6 +818,7 @@ const cmdDesign = async (a) => {
   const low = label.toLowerCase(); // Windows and macOS see Voice-1.mp3 and voice-1.mp3 as one file
   const mine = (f) => f.toLowerCase() === `${low}.json` || (f.toLowerCase().startsWith(`${low}-`) && /^\d+\.mp3$/i.test(f.slice(label.length + 1)));
   prepareOut(path.resolve(a.out));
+  lock(path.resolve(a.out), [label, `${label}-1`, `${label}-2`, `${label}-3`]); // `say` could be using one of these names
   const exists = fs.readdirSync(a.out).filter(mine);
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.join(", ")} already exist (paid audio is never replaced silently; nothing was sent). Use another --label, or add --overwrite to replace them.`);
   const body = { voice_description: desc, text, model_id: a.model ?? "eleven_multilingual_ttv_v2", ...(seed !== undefined ? { seed } : {}) };
@@ -842,6 +894,7 @@ const cmdSay = async (a) => {
   } else if (s.characters > q.left) throw new ToolError(`refusing: ${n(s.characters)} characters needed, only ${n(q.left)} left (nothing was sent)`);
   if (!a.yes) throw new ToolError("refusing to spend without --yes (nothing was sent). Re-run the same command with --yes.", 2);
   prepareOut(out);
+  lock(out, [label]);
   const exists = [files.mp3, files.alignment, files.words].filter((f) => fs.existsSync(f));
   if (exists.length && !a.overwrite) throw new ToolError(`refusing: ${exists.map((f) => path.basename(f)).join(", ")} already exist (paid audio is never replaced silently). Add --overwrite to replace them.`);
 
@@ -910,6 +963,7 @@ const main = async () => {
 const same = (p, q) => (process.platform === "win32" ? p.toLowerCase() === q.toLowerCase() : p === q);
 const isMain = Boolean(process.argv[1]) && same(path.resolve(process.argv[1]), fileURLToPath(import.meta.url));
 if (isMain) {
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, onSignal);
   main().catch((e) => {
     console.error(redact(e instanceof ToolError ? e.message : `error: ${e?.message ?? e}`));
     process.exitCode = e instanceof ToolError ? e.code : 1;

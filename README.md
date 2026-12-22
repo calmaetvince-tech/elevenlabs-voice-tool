@@ -2,7 +2,7 @@
 
 A command-line tool that turns a Markdown script into narration with ElevenLabs, and gives you captions with a start and end time for every word.
 
-Every take costs characters, so it shows you the cost first and sends nothing until you add `--yes`. Claude Code wrote the code, and other agents reviewed it.
+Every recording uses characters from your ElevenLabs balance, so it shows you the cost first and sends nothing until you add `--yes`. Claude Code wrote the code, and other agents reviewed it.
 
 ![Terminal: without --yes the tool prints the cost and refuses. With --yes it saves the audio and the timed captions.](images/voice-run.png)
 
@@ -54,14 +54,15 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 npm test
 ```
 
-The 27 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
+The 30 tests cost nothing. They run offline, or against a stand-in for the API on your own machine, so the paid commands are tested to the end. They cover:
 
-- the `--yes` rule, the balance check and stopping when the account counts more than was quoted
-- keeping paid audio when a file is locked, the folder is gone or the connection breaks
+- the `--yes` rule, the balance check and stopping when the account records more characters than the tool quoted
+- keeping paid audio when its file cannot be replaced, the folder is gone, the connection breaks or you stop the run
+- two runs of the same recording at once
 - exact caption times
 - script text that would be skipped
 - hiding the key
 
-To check the tests themselves, the tool was broken on purpose in 34 places. The tests caught 32. Of the other two, one still stops before a paid request. The other is the check for a read-only folder, which has no test yet.
+To check the tests themselves, the tool was broken on purpose in 34 places. The tests caught 32. In one of the other two, the broken tool still stopped before a paid request. The other was the check for a read-only folder, which has no test yet.
 
 I have run it on Windows only.

@@ -110,7 +110,7 @@ const speech = (text, n) => ({
 });
 const previews = (n) => ({ previews: [1, 2, 3].map((i) => ({ generated_voice_id: `v${i}`, audio_base_64: Buffer.from(`paid audio ${n}`).toString("base64"), duration_secs: 1 })) });
 /** account(paid) → the subscription answer; answer(req, res, body, paid) → true if it answered a paid request itself. */
-const withServer = async (t, { account = () => ({ character_count: 0, character_limit: 100000 }), answer = () => false } = {}) => {
+const withServer = async (t, { account = () => ({ character_count: 0, character_limit: 100000 }), answer = () => false, env: more = {}, onOutput = () => {} } = {}) => {
   const paid = [];
   const server = http.createServer((req, res) => {
     let raw = "";
@@ -128,11 +128,11 @@ const withServer = async (t, { account = () => ({ character_count: 0, character_
   t.after(() => server.close());
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { PATH: "", SystemRoot: process.env.SystemRoot, ELEVENLABS_API_KEY: FAKE_KEY, ELEVENLABS_API_BASE: `http://127.0.0.1:${server.address().port}` };
+  const env = { PATH: "", SystemRoot: process.env.SystemRoot, ELEVENLABS_API_KEY: FAKE_KEY, ELEVENLABS_API_BASE: `http://127.0.0.1:${server.address().port}`, ...more };
   const run = (...args) => new Promise((ok) => {
     let text = "";
     const p = spawn(process.execPath, [path.join(here, "elevenlabs.mjs"), ...args], { cwd: dir, env });
-    p.stdout.on("data", (d) => (text += d));
+    p.stdout.on("data", (d) => { text += d; onOutput(p, text); });
     p.stderr.on("data", (d) => (text += d));
     p.on("close", (code) => ok({ code, text }));
   });
@@ -383,5 +383,44 @@ test("audio that cannot take its normal name is kept under a recovered name", as
     assert.equal(kept.length, 1);
     assert.equal(read(s.out, kept[0]), "paid audio 1");
     assert.ok(r.text.includes(kept[0]), "the message names the file");
+  }
+});
+
+test("two runs of the same recording at once: only one pays", async (t) => {
+  for (const command of ["speak", "say", "design"]) {
+    const s = await withServer(t, { answer: (req, res, body, paid) => { const n = paid.length; setTimeout(() => res.end(JSON.stringify(req.url.includes("/design") ? previews(n) : speech(body.text, n))), 1500); return true; } });
+    const both = await Promise.all([s[command]("--yes", ...(command === "speak" ? ["--scene", "S01"] : [])), s[command]("--yes", ...(command === "speak" ? ["--scene", "S01"] : []))]);
+    assert.deepEqual(both.map((r) => r.code === 0).sort(), [false, true], command);
+    assert.equal(s.paid.length, 1, command);
+    assert.match(both.find((r) => r.code !== 0).text, /nothing was sent/);
+    assert.deepEqual(fs.readdirSync(s.out).filter((f) => f.endsWith(".lock")), []);
+  }
+});
+
+test("a lock left by a run that is gone does not block the next one", async (t) => {
+  const s = await withServer(t);
+  fs.mkdirSync(s.out);
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  fs.writeFileSync(path.join(s.out, ".a.lock"), String(gone));
+  assert.equal((await s.say("--yes")).code, 0);
+});
+
+test("if the output is closed or the run is asked to stop, the scene being paid for is still saved and no other starts", async (t) => {
+  // Windows cannot send a real Ctrl+C to one process, so a preloaded file raises the same event right after the request
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "voice-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const preload = path.join(dir, "stop.mjs");
+  fs.writeFileSync(preload, `const f = globalThis.fetch; globalThis.fetch = (u, o) => { if (o.method === "POST") setTimeout(() => process.emit("SIGINT", "SIGINT"), 50); return f(u, o); };`);
+  const cases = {
+    "stop signal": { env: { NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` } },
+    "closed output": { onOutput: (p, text) => { if (text.includes("WILL SPEND")) p.stdout.destroy(); } },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    const s = await withServer(t, { ...options, answer: (req, res, body, paid) => { const n = paid.length; setTimeout(() => res.end(JSON.stringify(speech(body.text, n))), 300); return true; } });
+    const r = await s.speak("--yes");
+    assert.notEqual(r.code, 0, name);
+    assert.ok(s.paid.length <= 1, `${name}: ${s.paid.length} paid`);
+    assert.equal(mp3s(s.out).length, s.paid.length, `${name}: every paid scene is saved`);
+    if (name === "stop signal") assert.equal(s.paid.length, 1);
   }
 });
