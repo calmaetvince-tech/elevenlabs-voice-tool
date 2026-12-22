@@ -53,6 +53,7 @@
 // refused. Redirects are never followed (a 3xx is an error), so the key can never be sent anywhere but
 // api.elevenlabs.io or this machine.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -470,6 +471,7 @@ const num = (a, name, lo, hi) => {
   if (!Number.isFinite(v) || v < lo || v > hi) throw new ToolError(`--${name} must be a number from ${lo} to ${hi}`);
   return v;
 };
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 const wordsJson = (words) => `{\n  "words": [\n${words.map((w) => "    " + JSON.stringify({ text: w.text, start: w.start, end: w.end })).join(",\n")}\n  ]\n}\n`;
 const sceneFiles = (out, id) => ({
   mp3: path.join(out, `${id}.mp3`),
@@ -620,12 +622,13 @@ const cmdSpeak = async (a) => {
       mock: Boolean(mock),
     };
     // redacted as text, so an answer that somehow echoes the key can never block saving the paid audio next to it
-    const raw = redact(JSON.stringify({ request, response: { alignment: res?.alignment ?? null, normalized_alignment: res?.normalized_alignment ?? null } })) + "\n";
+    const audio = Buffer.from(typeof res?.audio_base64 === "string" ? res.audio_base64 : "", "base64");
+    const raw = redact(JSON.stringify({ request, audio_sha256: sha256(audio), response: { alignment: res?.alignment ?? null, normalized_alignment: res?.normalized_alignment ?? null } })) + "\n";
     const paidFail = async (why, kept) => {
       const rec = mock ? null : await ledger.read(s, s.characters, ctxChars);
       return new ToolError(`${s.id} ${billed}${rec ? ` (${rec.line})` : ""}. ${kept} ${why}\n${stopLine(s)}`);
     };
-    if (typeof res?.audio_base64 !== "string" || !res.audio_base64) {
+    if (!audio.length) {
       try {
         writeSet([[files.alignment, raw]]);
       } catch (e) {
@@ -634,7 +637,7 @@ const cmdSpeak = async (a) => {
       throw await paidFail(`The answer has no audio_base64; its raw answer is kept at ${files.alignment}.`, "");
     }
     try {
-      writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]], { paid: true });
+      writeSet([[files.alignment, raw], [files.mp3, audio]], { paid: true });
     } catch (e) {
       throw await paidFail(`The paid audio could not be saved under its normal name: ${e.message}`, "");
     }
@@ -647,6 +650,7 @@ const cmdSpeak = async (a) => {
       fs.rmSync(files.failed, { force: true });
     } catch (e) {
       const reason = e?.message ?? String(e);
+      fs.rmSync(files.words, { force: true }); // captions of an earlier take would not fit this audio
       try {
         writeSet([[files.failed, JSON.stringify({ scene: s.id, reason, at: new Date().toISOString(), rebuild: `node elevenlabs.mjs words --scene ${s.id}${a.out ? ` --out "${a.out}"` : ""}` }, null, 2) + "\n"]]);
       } catch {
@@ -700,6 +704,7 @@ const cmdWords = (a) => {
     try {
       const saved = JSON.parse(fs.readFileSync(files.alignment, "utf8"));
       if (saved?.request?.text !== s.text) throw new Error("this take was recorded from a DIFFERENT script text than SCRIPT.md has now — re-record it, or restore the script");
+      if (saved.audio_sha256 && saved.audio_sha256 !== sha256(fs.readFileSync(files.mp3))) throw new Error(`${s.id}.mp3 is not the audio that ${s.id}.alignment.json was timed on (is the right one saved as ${s.id}.recovered-…?)`);
       const words = buildWords(s, saved?.response?.alignment);
       writeSet([[files.words, wordsJson(words)]]);
       fs.rmSync(files.failed, { force: true });
@@ -834,14 +839,15 @@ const cmdSay = async (a) => {
     text: sp.text, previous_text: null, next_text: null,
     request_id: headers?.get?.("request-id") ? redact(headers.get("request-id")) : null, mock: false,
   };
-  const raw = redact(JSON.stringify({ request, response: { alignment: res?.alignment ?? null, normalized_alignment: res?.normalized_alignment ?? null } })) + "\n";
-  if (typeof res?.audio_base64 !== "string" || !res.audio_base64) {
+  const audio = Buffer.from(typeof res?.audio_base64 === "string" ? res.audio_base64 : "", "base64");
+  const raw = redact(JSON.stringify({ request, audio_sha256: sha256(audio), response: { alignment: res?.alignment ?? null, normalized_alignment: res?.normalized_alignment ?? null } })) + "\n";
+  if (!audio.length) {
     writeSet([[files.alignment, raw]]);
     const rec = await ledger.read(s, s.characters, 0);
     throw new ToolError(`${label} WAS BILLED (${rec.line}) but the answer has no audio; its raw answer is kept at ${files.alignment}.`);
   }
   try {
-    writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]], { paid: true });
+    writeSet([[files.alignment, raw], [files.mp3, audio]], { paid: true });
   } catch (e) {
     const rec = await ledger.read(s, s.characters, 0);
     throw new ToolError(`${label} WAS BILLED (${rec.line}). The paid audio could not be saved under its normal name: ${e.message}`);
@@ -852,6 +858,7 @@ const cmdSay = async (a) => {
     words = buildWords(s, res.alignment);
     writeSet([[files.words, wordsJson(words)]]);
   } catch (e) {
+    fs.rmSync(files.words, { force: true }); // captions of an earlier take would not fit this audio
     const rec = await ledger.read(s, s.characters, 0);
     throw new ToolError(`${label} WAS BILLED (${rec.line}). Audio kept at ${files.mp3}. Captions not built because: ${e?.message ?? e}`);
   }

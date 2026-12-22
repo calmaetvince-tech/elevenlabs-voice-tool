@@ -283,3 +283,27 @@ test("text that is not inside a scene stops the run, however its heading is writ
   assert.equal(bom.code, 0);
   assert.match(bom.text, /^S01 /m);
 });
+
+test("captions are never built from the timings of another take", async (t) => {
+  const s = await withServer(t);
+  assert.equal((await s.speak("--yes")).code, 0);
+  assert.equal((await s.run("words", "--scene", "all", "--out", s.out)).code, 0);
+  fs.writeFileSync(path.join(s.out, "S01.mp3"), "another take");
+  const r = await s.run("words", "--scene", "S01", "--out", s.out);
+  assert.notEqual(r.code, 0);
+  assert.match(r.text, /not the audio/);
+});
+
+test("when a new take has no usable timings, the old captions do not stay beside it", async (t) => {
+  for (const [command, file] of [["speak", "S01"], ["say", "a"]]) {
+    let broken = false;
+    const s = await withServer(t, { answer: (req, res, body, paid) => { if (broken) res.end(JSON.stringify({ ...speech(body.text, paid.length), alignment: null })); return broken; } });
+    assert.equal((await s[command]("--yes")).code, 0);
+    broken = true;
+    const r = await s[command]("--yes", "--overwrite");
+    assert.notEqual(r.code, 0);
+    assert.match(r.text, /WAS BILLED/);
+    assert.equal(read(s.out, `${file}.mp3`), `paid audio ${s.paid.length}`);
+    assert.ok(!fs.existsSync(path.join(s.out, `${file}.words.json`)));
+  }
+});
