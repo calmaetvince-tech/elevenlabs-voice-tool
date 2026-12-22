@@ -2,7 +2,7 @@
 
 A command-line tool that turns a Markdown script into narration with ElevenLabs, and gives you captions with a start and end time for every word.
 
-I wrote it because every take costs characters. It shows you the cost first, and it sends nothing until you add `--yes`.
+I built it with Claude Code, because every take costs characters. It shows you the cost first, and it sends nothing until you add `--yes`.
 
 ![Terminal: without --yes the tool prints the cost and refuses. With --yes it saves the audio and the timed captions.](images/voice-run.png)
 
@@ -46,6 +46,7 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 - Replace a take you already paid for, unless you add `--overwrite`.
 - Print your API key or write it to a file. It shows only the last four characters.
 - Retry a paid request by itself.
+- Guess what you meant. A misspelled option, or a heading that is nearly a scene, stops the run before anything is sent.
 
 ## Tests
 
@@ -53,6 +54,6 @@ The script is `example/SCRIPT.md`. To use another one, set `VOICE_SCRIPT` to its
 npm test
 ```
 
-Seven tests cover the caption timing, the `--yes` rule, the balance check, overwriting, and hiding the key on screen. They run offline and cost nothing. I checked each one by breaking the rule it guards and making sure it failed.
+Eleven tests cover the caption timing, the `--yes` rule, the balance check, overwriting, keeping paid audio, unknown options, scenes that would be skipped, and hiding the key on screen. They run offline and cost nothing. I checked each one by breaking the rule it guards and making sure it failed.
 
 I have run it on Windows only.
