@@ -94,3 +94,16 @@ test("anything shaped like an ElevenLabs key is hidden", () => {
   assert.equal(r.stdout.trim(), "key [REDACTED]!");
   assert.equal(r.stderr.trim(), "key [REDACTED]!");
 });
+
+test("audio that cannot take its normal name is kept under a recovered name", (t) => {
+  const s = setup(t);
+  s.run("make-mock-fixture.mjs", s.fixture);
+  fs.mkdirSync(path.join(s.out, "S01.mp3"), { recursive: true }); // a folder in the way: the rename fails on every system
+  const r = s.speak("--yes", "--overwrite");
+  assert.notEqual(r.code, 0);
+  const kept = fs.readdirSync(s.out).filter((f) => /^S01\.recovered-.*\.mp3$/.test(f));
+  assert.equal(kept.length, 1);
+  const { responses } = JSON.parse(fs.readFileSync(s.fixture, "utf8"));
+  assert.deepEqual(fs.readFileSync(path.join(s.out, kept[0])), Buffer.from(responses.S01.audio_base64, "base64"));
+  assert.ok(r.text.includes(kept[0]), "the message names the file");
+});

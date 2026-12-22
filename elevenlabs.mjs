@@ -101,8 +101,14 @@ const toBuf = (data) => (typeof data === "string" ? Buffer.from(data, "utf8") : 
  * Every file this tool writes goes through here. A SET of files is written all-or-nothing as far as the file system
  * allows: each goes to <name>.tmp, and only when all are written are they renamed into place. Content containing a
  * loaded secret is refused before anything is written. On failure the error lists exactly which final files exist.
+ * With { paid: true } a file that was written but could not take its name (the old one is open in a player, say) is
+ * kept as <name>.recovered-<time>.<ext>, and the error names it: paid audio is never deleted.
  */
-const writeSet = (entries) => {
+const recoveredName = (file) => {
+  const { dir, name, ext } = path.parse(file);
+  return path.join(dir, `${name}.recovered-${new Date().toISOString().replace(/[:.]/g, "-")}${ext}`);
+};
+const writeSet = (entries, { paid = false } = {}) => {
   const bufs = entries.map(([file, data]) => {
     const buf = toBuf(data);
     for (const s of SECRETS) if (s && buf.includes(Buffer.from(s, "utf8"))) throw new ToolError(`refused to write ${path.basename(file)}: it would contain the API key`);
@@ -116,16 +122,24 @@ const writeSet = (entries) => {
     }
     for (const file of tmps) fs.renameSync(file + ".tmp", file);
   } catch (e) {
+    const kept = [];
     for (const file of tmps) {
+      const tmp = file + ".tmp";
+      if (!fs.existsSync(tmp)) continue; // this one already took its name
       try {
-        fs.rmSync(file + ".tmp", { force: true });
+        if (!paid) fs.rmSync(tmp, { force: true });
+        else {
+          const safe = recoveredName(file);
+          fs.renameSync(tmp, safe);
+          kept.push(safe);
+        }
       } catch {
-        // best effort: the listing below says what is on disk
+        if (paid) kept.push(tmp); // still there under its temporary name
       }
     }
     const names = entries.map(([f]) => path.basename(f));
     const onDisk = entries.map(([f]) => f).filter((f) => fs.existsSync(f)).map((f) => path.basename(f));
-    throw new ToolError(`could not write ${names.join(" + ")} (${e?.code ?? e?.message ?? e}); on disk now: ${onDisk.length ? onDisk.join(", ") : "none of them"}`);
+    throw new ToolError(`could not write ${names.join(" + ")} (${e?.code ?? e?.message ?? e}); on disk now: ${onDisk.length ? onDisk.join(", ") : "none of them"}${kept.length ? `. NEW files kept as: ${kept.join(", ")}` : ""}`);
   }
 };
 
@@ -558,9 +572,9 @@ const cmdSpeak = async (a) => {
       throw await paidFail(`The answer has no audio_base64; its raw answer is kept at ${files.alignment}.`, "");
     }
     try {
-      writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]]);
+      writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]], { paid: true });
     } catch (e) {
-      throw await paidFail(`The paid audio could NOT be saved: ${e.message}`, "");
+      throw await paidFail(`The paid audio could not be saved under its normal name: ${e.message}`, "");
     }
 
     // the captions — a failure here keeps the paid take and says why
@@ -667,7 +681,7 @@ const cmdDesign = async (a) => {
   const files = previews.map((p, i) => [path.join(a.out, `${label}-${i + 1}.mp3`), Buffer.from(String(p.audio_base_64 ?? ""), "base64")]);
   const meta = { at: new Date().toISOString(), description: desc, text: json.text ?? text, model_id: body.model_id,
     previews: previews.map((p, i) => ({ file: `${label}-${i + 1}.mp3`, generated_voice_id: p.generated_voice_id, duration_secs: p.duration_secs, language: p.language ?? null })) };
-  writeSet([...files, [path.join(a.out, `${label}.json`), JSON.stringify(meta, null, 2)]]);
+  writeSet([...files, [path.join(a.out, `${label}.json`), JSON.stringify(meta, null, 2)]], { paid: true });
   for (const p of meta.previews) console.log(`  ${p.file}  ${Number(p.duration_secs ?? 0).toFixed(1)} s  generated_voice_id ${p.generated_voice_id}`);
   try {
     const after = await readQuota(k);
@@ -744,7 +758,12 @@ const cmdSay = async (a) => {
     const rec = await ledger.read(s, s.characters, 0);
     throw new ToolError(`${label} WAS BILLED (${rec.line}) but the answer has no audio; its raw answer is kept at ${files.alignment}.`);
   }
-  writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]]);
+  try {
+    writeSet([[files.mp3, Buffer.from(res.audio_base64, "base64")], [files.alignment, raw]], { paid: true });
+  } catch (e) {
+    const rec = await ledger.read(s, s.characters, 0);
+    throw new ToolError(`${label} WAS BILLED (${rec.line}). The paid audio could not be saved under its normal name: ${e.message}`);
+  }
   // 4 · the caption words (a failure keeps the paid take and says why)
   let words;
   try {
