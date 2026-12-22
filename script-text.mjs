@@ -49,7 +49,7 @@ export const readScript = (path = SCRIPT_PATH) => readFileSync(path, "utf8");
 
 /** → [{ id: "S01", title, text }] — text = the scene's paragraphs joined by one space. */
 export const parseScenes = (md) => {
-  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  const lines = md.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
   const scenes = [];
   let cur = null;
   let ruled = false; // a "---" has come after a scene
@@ -70,7 +70,7 @@ export const parseScenes = (md) => {
       ruled = scenes.length > 0;
       return;
     }
-    if (/^#{1,6}\s*S\s?\d+\b/i.test(line)) {
+    if (/^\s*(#{1,6}|\*\*|__)[\s*_]*(S|scene)\s*\d+\b/i.test(line) || /^\s*S\d+\s+[—–-]\s/.test(line)) {
       throw new Error(`SCRIPT.md: "${line.trim()}" (line ${n + 1}) looks like a scene but would be skipped. Write it as: ## S01 — Title (two digits, then a dash)`);
     }
     if (/^#{1,6}\s/.test(line)) {
@@ -80,6 +80,9 @@ export const parseScenes = (md) => {
     }
     if (cutBy && line.trim()) {
       throw new Error(`SCRIPT.md: the heading "${cutBy.heading}" (line ${cutBy.line}) inside ${cutBy.id} ends its spoken text early, but text follows it (line ${n + 1}) — that text would never be spoken. Move the heading or the text.`);
+    }
+    if (!scenes.length && line.trim()) {
+      throw new Error(`SCRIPT.md: line ${n + 1} ("${line.trim().slice(0, 40)}") comes before the first scene, so it would never be spoken. Give it a scene heading, like ## S01 — Title, or move it below a "---" at the end.`);
     }
     if (cur && line.trim()) cur.paras.push(line.trim());
     else if (ruled && !afterRule && line.trim()) afterRule = n + 1;

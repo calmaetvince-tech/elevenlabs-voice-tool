@@ -271,3 +271,15 @@ test("a connection that breaks after sending says the request may have been bill
     }
   }
 });
+
+test("text that is not inside a scene stops the run, however its heading is written", (t) => {
+  const second = "\n\nHello there.\n\n## S02 — Two\n\nHello again.\n";
+  for (const first of ["## Scene 1 — One", " ## S01 — One", "**S01 — One**", "S01 — One", "## Intro", "## S01: One", "# S01 — One", "## **S01** — One"]) {
+    assert.notEqual(setup(t, first + second).run("elevenlabs.mjs", "estimate", "--offline").code, 0, first);
+    const last = `## S01 — One\n\nHello there.\n\n${first.replace("01", "02")}\n\nHello again.\n`;
+    assert.notEqual(setup(t, last).run("elevenlabs.mjs", "estimate", "--offline").code, 0, `${first}, as the second scene`);
+  }
+  const bom = setup(t, "\uFEFF## S01 — One" + second).run("elevenlabs.mjs", "estimate", "--offline"); // Windows editors add this mark
+  assert.equal(bom.code, 0);
+  assert.match(bom.text, /^S01 /m);
+});
