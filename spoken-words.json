@@ -1,0 +1,6 @@
+[
+  { "kind": "word", "script": "Next.js", "display": "Next.js", "spoken": "NextJS", "why": "\"Next J S\" sounded like two words" },
+  { "kind": "word", "script": "PostgreSQL", "display": "PostgreSQL", "spoken": "Postgres Q L", "why": "otherwise the end is swallowed" },
+  { "kind": "phrase", "script": "slash dashboard", "display": "/dashboard", "spoken": "slash dashboard", "why": "said as words, shown as a path" },
+  { "kind": "code", "script": "app/page.tsx", "display": "app/page.tsx", "spoken": "app slash page dot T S X", "why": "a file path, shown exactly as written" }
+]

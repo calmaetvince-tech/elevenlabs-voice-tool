@@ -1,0 +1,12 @@
+{
+  "name": "elevenlabs-voice-tool",
+  "version": "1.0.0",
+  "description": "Narration and word-timed captions from a Markdown script, with ElevenLabs. No dependencies.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "demo": "node make-mock-fixture.mjs demo/fixture.json && node elevenlabs.mjs speak --scene all --voice MOCKVOICE00 --mock demo/fixture.json --out demo --yes",
+    "test": "node --test"
+  }
+}
